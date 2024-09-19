@@ -1,0 +1,350 @@
+--[[
+9.13 v1.0 
+修复修改操作码界面style问题 
+优化获取寄存器逻辑
+新增提前返回选项
+
+9.15 v1.1
+修复勾选获取寄存器输入框报错
+调整映射地址处原代码顺序
+
+9.18 v1.2
+修复互动界面逻辑上的一些小漏洞
+新增搜索方法名
+获取寄存器值逻辑重构并支持获取全部寄存器
+优化生成文件与载入文件 支持生成与载入其他模块头
+
+9.19 v1.3
+生成文件新增独立配置选项
+暂时解决获取部分寄存器值闪退问题并NOP预留命令位置
+修改操作码界面1新增选项 用NOP填充 断点 RET提前返回
+]]
+
+function Set(address,flags,value) 
+gg.setValues({{address = address,flags = flags,value = value}}) 
+end
+function BaVal(add, type) return gg.getValues({[1] = {address = add, flags = type}})[1]['value'] end
+function toHex(number) return string.format("%X", number) end
+function toDec(number) return string.format("%u", number) end
+
+function lib2cpp_port()
+local il2cpp=gg.getRangesList("libil2cpp.so")
+for y=1, 11 do 
+local db=il2cpp[y]['start'] 
+if BaVal(db+0x38565f4,4) == '-1447199747' then Port = y break end
+end
+if not Port then gg.alert('端口获取失败') os.exit() else return Port end
+end
+
+function extract_substring(text, start_marker, end_marker)
+--by:黑风→blackwind：qq2597906396 搬函数留下版权©️谢谢
+  local start_pos = string.find(text, start_marker, 1, true)
+  if not start_pos then
+    return nil
+  end
+  start_pos = start_pos + string.len(start_marker)
+  local end_pos = string.find(text, end_marker, start_pos, true)
+  if not end_pos then
+    return nil
+  end
+  return string.sub(text, start_pos, end_pos - 1)
+end
+
+function bit(register_Tab)
+local set_make,addsave = {},{}
+local make = gg.allocatePage(gg.PROT_READ | gg.PROT_WRITE | gg.PROT_EXEC, 0)
+if not register_Tab[2] then register_Tab[2] = 'X0' else
+function W() for i = 0, 30 do local num = toHex(i * 4 + 0x300) table.insert(set_make, '~A8 STR W'..i..', [X16,#0x'..num..']') table.insert(addsave,  {address = make + tonumber('0x'..num), flags = 4, name =  '#'..num..'[W'..i..']值写出'}) end end
+function X() for i = 0, 30 do local num = toHex(i * 8 + 0x500) table.insert(set_make, '~A8 STR X'..i..', [X16,#0x'..num..']') table.insert(addsave,  {address = make + tonumber('0x'..num), flags = 32, name =  '#'..num..'[X'..i..']值写出'}) end end
+function S() for i = 0, 31 do local num = toHex(i * 4 + 0x700) table.insert(set_make, '~A8 STR S'..i..', [X16,#0x'..num..']') table.insert(addsave,  {address = make + tonumber('0x'..num), flags = 16, name =  '#'..num..'[S'..i..']值写出'}) end end
+function D() for i = 0, 31 do local num = toHex(i * 8 + 0x900) table.insert(set_make, '~A8 STR D'..i..', [X16,#0x'..num..']') table.insert(addsave,  {address = make + tonumber('0x'..num), flags = 64, name =  '#'..num..'[D'..i..']值写出'}) end end
+function A() W() X() S() D() end
+local registers,register_pen,register_s = {'W','X','S','D','A'},false,{W,X,S,D,A}
+for i, v in pairs(registers) do
+if string.upper(register_Tab[2]) == v then 
+register_pen = true register_s[i]() break end
+end
+if register_pen ~= true then register_Tab[2] = tostring(register_Tab[2]) table.insert(set_make, '~A8 STR '..register_Tab[2]..', [X16,#0x64]!') table.insert(addsave,  {address = make + 0x64, flags = 4, name = '#064['..register_Tab[2]..']值写出'}) end
+end
+local Tab = {}
+for i = 0, 3 do
+table.insert(Tab, {address = register_Tab[1] + i * 4, flags = 4}) 
+end
+local Tab = gg.getValues(Tab)
+local choice = Get_ARM(Tab)
+local save = {}
+local add_make = {'~A8 LDR X16, [PC,#0x8]','~A8 BR X16',make}
+local flag = 4
+for i, v in pairs(add_make) do
+if i == #add_make then flag = 32 end
+table.insert(save, {address = register_Tab[1] + i * 4 - 4, value = v, flags = flag, name =  '[原地址#'..i..']'})
+end
+if register_Tab[4] == false then
+for i, v in pairs(choice[2]) do
+local value = nil
+if string.find(v,'ADRP') then value = 'NOP' else value = v end
+table.insert(set_make, '~A8 '..value)
+end
+end
+local value = nil
+local pen_Tab = {
+                 {register_Tab[3],'B [PC,#0x0]'},
+                 {register_Tab[4],'RET'},
+                  }
+for i, v in pairs(pen_Tab) do
+if v[1] == true then value = v[2] else value = 'NOP' end
+table.insert(set_make,'~A8 '..value)
+end
+
+if register_Tab[4] == false then
+table.insert(set_make, '~A8 LDR X12, [PC,#0x8]')
+table.insert(set_make, '~A8 BR X12')
+table.insert(set_make, register_Tab[1] + 0x10)
+end
+local flag = 4
+for i, v in pairs(set_make) do
+if i == #set_make and register_Tab[3] ~= true  then flag = 32 end
+table.insert(save, {address = make + i * 4 - 4, value = v, flags = flag, name =  '[映射地址#'..i..']'})
+end
+gg.addListItems(addsave)
+gg.setValues(save)
+if register_Tab[5] == true then gg.addListItems(save) end
+register_Tab = nil
+end
+
+function load_lib()
+local sr = gg.prompt({'输入libil2cpp模块偏移\n支持使用逗号或分号隔开加载多个'},{''},{'text'}) if not sr or sr[1] == "" then return end
+local cut = {}
+local i = 0
+for v in string.gmatch(sr[1], "[^,;]+") do
+i = i + 1
+table.insert(cut, { address = libil2cpp + v, flags = 4, name = '>>'..v})
+end
+gg.addListItems(cut)
+end
+
+function call()
+sr = gg.getSelectedListItems()
+if not sr[1] then
+sr = gg.prompt({'输入地址','输入寄存器名称\n输入W/X/S/D/A 可写出该类全部 其中A为所有类','B原地断点','RET提前返回','保存修改项'},{'','X0',false,false,false},{'text','text','checkbox','checkbox','checkbox'}) if not sr or sr[1]=='' then return end
+if not string.sub(sr[1], 1, 2):lower():find('0x') then sr[1] = '0x'..sr[1] end
+bit(sr)
+else
+local sr_ = gg.prompt({'共加载'..#sr..'个地址\n输入寄存器名称\n输入W/X/S/D/A 可写出该类全部 其中A为所有类','B原地断点','RET提前返回','保存修改项'},{'X0',false,false,false},{'text','checkbox','checkbox','checkbox'}) if not sr_ or sr_[1] == '' then return end
+table.insert(sr_,1,sr[1]['address'])
+for i = 1, #sr do
+sr_[1] = sr[i]['address']
+bit(sr_)
+end
+end
+sr = nil
+end
+
+function insert(choice)
+table.insert(choice[1],1,'共载入'..#choice[2]..'个操作码\n勾选此项修改时导出文件')
+table.insert(choice[2],1,false)
+table.insert(choice[3],1,'checkbox')
+end
+
+function remove(choice)
+for i = 1, 3 do
+table.remove(choice[i],1)
+end
+end
+--[[
+function creat(Tab)
+local save = gg.prompt({'输入保存文件名称'}, {os.date('%Y%m%d%H%M%S')}, {'text'})
+if not save or save[1] == '' then return end
+io.open(save[1] .. '.lua', "w+"):write(tostring(Tab)):close()
+gg.alert('生成完毕 >> 已保存至 '..save[1]..'.lua')
+end
+]]
+function set_creat()
+local dqlj=gg.getFile()
+local dir = string.match(dqlj, "(.-)[^\\/]*$")
+local set=gg.prompt({'载入文件:'},{dir},{'file'})
+   if set and set[1]:match(".+%.lua$") then
+   local file=io.open(set[1],"r"):read("*a")
+   local file_load = load('return '..file)
+   if not file or not file_load then gg.alert('载入失败') return end
+   local file = load('return '..file)()
+   local set_ = {}
+   for k, _ in pairs(file) do 
+   if k == 'libil2cpp.so' then module = libil2cpp else module = gg.getRangesList(k)[1]['start'] end 
+   for i, v in pairs(file[k]) do
+   if not v.offset or not v.value then return end 
+   table.insert(set_, {address = module + v.offset, value = '~A8 '..v.value, flags = 4}) 
+   end end 
+   gg.setValues(set_) gg.alert('成功修改'..#set_..'个值')
+end
+end
+
+function disasm()
+local sr = gg.getSelectedListItems()
+if not sr[1] then gg.alert('未勾选项目') return end
+local choice = Get_ARM(sr)
+return choice
+end
+
+function give_disasm(Tab)
+if not Tab or not Tab[1] then gg.alert('未勾选项目') return end
+local arm_Text,arm_Tab,best = {},{},0
+if type(Tab[1].value) == 'number' then
+for i, v in pairs(Tab) do
+local ARM = string.match(gg.disasm(gg.ASM_ARM64, v.address,v.value), "([^;]*)")
+if string.sub(ARM, 3, 3) ~= '' then
+best = best + 1
+table.insert(arm_Tab, ARM) 
+end
+end
+else
+for i, v in pairs(Tab) do table.insert(arm_Tab, v.value) end
+end
+for i, v in pairs(Tab) do table.insert(arm_Text, v.address) end
+return {arm_Text, arm_Tab}
+end
+
+function give_creat(Tab)
+local choice,port_i,list = give_disasm(Tab),0,{}
+if not choice then zt = 1 return end
+for i=1,#choice[1] do
+  for k,v in pairs(gg.getRangesList()) do
+    if choice[1][i] >= v["start"] and choice[1][i] <= v["end"] then
+    local name = v["name"]:match('[^/]*$')
+    if name == 'libil2cpp.so' then port_i = Port else port_i = 1 end
+    if not list[name] then list[name] = {} end
+      table.insert(list[name], {offset = "0x"..string.format("%X",choice[1][i] - gg.getRangesList(v["name"])[port_i].start), value = choice[2][i]})
+    end
+  end
+end
+local save = gg.prompt({'输入保存文件名称','独立配置'}, {os.date('%Y%m%d%H%M%S',false)}, {'text','checkbox'})
+if not save or save[1] == '' then return end
+if save[2] == true then write_Tab = "function BaVal(add, type) return gg.getValues({[1] = {address = add, flags = type}})[1]['value'] end  local il2cpp=gg.getRangesList('libil2cpp.so') for y=1, 11 do local db=il2cpp[y]['start'] if BaVal(db+0x38565f4,4) == '-1447199747' then Port = y break end end function set_ARM(Tab) local set_ = {} for k, _ in pairs(Tab) do if k == 'libil2cpp.so' then module = gg.getRangesList('libil2cpp.so')[Port]['start'] else module = gg.getRangesList(k)[1]['start'] end for i, v in pairs(Tab[k]) do if not v.offset or not v.value then return end table.insert(set_, {address = module + v.offset, value = '~A8 '..v.value, flags = 4}) end end gg.setValues(set_) gg.alert('成功修改'..#set_..'个值') end\n\nlocal a = "..tostring(list).."\n\nset_ARM(a)" else write_Tab = tostring(list) end
+io.open(save[1] .. '.lua', "w+"):write(write_Tab):close()
+gg.alert('生成完毕 >> 已保存至 '..save[1]..'.lua')
+write_Tab = nil
+end
+
+function copy(Tab)
+if Tab[1] == false then table.remove(Tab,1) end
+local copyer = table.concat(Tab, '\n')
+gg.copyText(copyer)
+gg.alert('已复制以下操作码：\n\n'..copyer)
+end
+
+function Tools(Tab,style)
+local mua = gg.alert('你的意思是？', '复制全部操作码', '切换编辑样式', '返回主页')
+local mua_Tab = {function() copy(Tab) end,function() zt = style + 1 switch(style) end,function() zt = 1 return end}
+if mua > 0 then mua_Tab[mua]() end
+end
+
+function switch(style)
+if not style then local style_ = io.open('/sdcard/Android/style','r') if style_ then style = tonumber(style_:read("*a")) if style ~= 1 and style ~= 2 then style = 1 end else style = 1 end
+else io.open('/sdcard/Android/style','w'):write(style) end
+local style_Tab = {main,main_2}
+style_Tab[style]()
+end
+
+function Get_ARM(addresses)
+local arm_Text,arm_Tab,arm_Type,best = {},{},{},0
+for i, v in pairs(addresses) do
+local ARM = string.match(gg.disasm(gg.ASM_ARM64, v.address,v.value), "([^;]*)")
+if string.sub(ARM, 3, 3) ~= '' then
+best = best + 1
+table.insert(arm_Text, '0x'..toHex(v.address))
+table.insert(arm_Tab, ARM) 
+table.insert(arm_Type, 'text')
+end
+end
+return {arm_Text,arm_Tab,arm_Type}
+end
+
+function Method_Name_Search()
+gg.clearResults()
+local memory = gg.getRanges()
+gg.setRanges(32|4|-2080296|16384)
+local sr = gg.prompt({'输入方法名'}, {''}, {'text'})
+if not sr or sr[1] == '' then return end
+gg.searchNumber(':'.. sr[1], 1)
+local all = gg.getResults(gg.getResultsCount())
+gg.clearResults()
+if #all == 0 then gg.setRanges(memory) gg.alert('未找到结果')  return end
+gg.searchNumber(toHex(all[1].address - 16) .. 'h~' .. toHex(all[1].address) .. 'h', 32)
+local all = gg.getResults(gg.getResultsCount())
+gg.clearResults()
+gg.setRanges(memory)
+local Tab = {}
+for i, v in ipairs(all) do
+local value = BaVal(v.address - 24,32)
+if value and value ~= 0 then table.insert(Tab, {address = value, flags = 4, name = sr[1]}) end
+end
+gg.addListItems(Tab)
+end
+
+function main()
+zt = 2
+local choice = disasm()
+if not choice or #choice[2] < 1 then print('未找到操作码') zt = 1 return end
+local mare = gg.choice(choice[2], nil, '共载入'..#choice[2]..'个操作码')
+if not mare then Tools(choice[2],2) else 
+local edit = gg.prompt({choice[1][mare],'用NOP填充','B原地断点','RET提前返回'},{choice[2][mare],false,false,false},{choice[3][mare],'checkbox','checkbox','checkbox'})
+if edit then 
+if tonumber(v) == 0 or v == '' then edit[1] = 'NOP' end
+local precut = {nil,'NOP','B [PC,#0x0]','RET'}
+for i,v in pairs(precut) do
+if edit[i]==true then edit[1] = v end
+end
+Set(choice[1][mare],4,'~A8 '..edit[1])
+end
+end
+end
+
+function main_2()
+zt = 3
+local choice = disasm()
+if not choice or #choice[2] < 1 then print('未找到操作码') zt = 1 return end
+insert(choice)
+local mare = gg.prompt(choice[1],choice[2],choice[3])
+if not mare then Tools(choice[2],1) else 
+if mare then
+local set = {}
+local creat_ = mare[1]
+remove(choice) table.remove(mare,1)
+for i, v in pairs(mare) do
+if tonumber(v) == 0 or v == '' then mare[i] = 'NOP' end
+end
+for i, v in pairs(mare) do
+if v ~= choice[2][i] then table.insert(set, {address = tonumber(choice[1][i]), value = '~A8 '..v, flags = 4}) end 
+end
+if #set > 0 then
+if creat_ == true then give_creat(set) end
+gg.setValues(set) 
+else
+gg.alert('你啥都没改啊\n哥们儿？')
+end
+end
+end
+end
+
+function home()
+zt = 1
+local mumi_set = {Method_Name_Search,load_lib,call,switch,function() give_creat(gg.getSelectedListItems()) end,set_creat,function() os.exit() end}
+    local mumi = gg.multiChoice({'搜索方法名','加载模块偏移','获取寄存器值','修改操作码','生成文件','载入文件','退出脚本'},nil,'模块：libil2cpp.so\n端口：'..Port..'\nPowered by 9527')
+if mumi then
+for i, v in pairs(mumi) do
+if v == true then mumi_set[i]() end
+end
+end
+end
+
+
+
+Port = lib2cpp_port()
+libil2cpp = gg.getRangesList("libil2cpp.so")[Port]['start'] 
+gg.showUiButton() zt = 1
+while true do
+if gg.isClickedUiButton() then
+local list_ui = {home,main,main_2}
+list_ui[zt]()
+end
+end
